@@ -6,7 +6,46 @@
   // Constantes y datos iniciales
   // ============================================================
   const STORAGE_KEY = 'gastosJu.datos.v1';
-  const VERSION_DATOS = 1;
+  const VERSION_DATOS = 1; // se mantiene la misma clave: los datos viejos siguen sirviendo
+
+  // Los 12 rubros que rodean el gráfico.
+  const RUBROS = {
+    vivienda: ['Vivienda', '#3f51b5', 'M4 11l8-7 8 7M6 10v10h12V10M10 20v-6h4v6'],
+    servicios: ['Servicios', '#ffa726', 'M13 3L5 13h6l-1 8 9-11h-6z'],
+    suscripciones: ['Suscripc.', '#ec407a', 'M4 6h16v12H4zM10 9l5 3-5 3z'],
+    negocio: ['Negocio', '#00bcd4', 'M4 8h16v12H4zM9 8V4h6v4M4 13h16'],
+    educacion: ['Educación', '#7e57c2', 'M3 9l9-5 9 5-9 5zM7 12v5c3 3 7 3 10 0v-5'],
+    comida: ['Comida', '#039be5', 'M4 10h16l-2 10H6zM8 10l4-6 4 6'],
+    transporte: ['Transporte', '#f57c00', 'M6 4h12v13H6zM6 11h12M9 17v3M15 17v3M9 14h.01M15 14h.01'],
+    salud: ['Salud', '#00b050', 'M12 4v16M4 12h16'],
+    compras: ['Compras', '#8d5a4e', 'M6 8h12l1 12H5zM9 10V6a3 3 0 016 0v4'],
+    ocio: ['Ocio', '#ef4444', 'M4 9a2 2 0 002-2h12a2 2 0 002 2v6a2 2 0 00-2 2H6a2 2 0 00-2-2zM14 7v10'],
+    ahorro: ['Ahorro', '#26a69a', 'M5 11a7 6 0 0114 0v3l-2 2v3h-3v-2h-4v2H7v-3l-2-2zM10 8h4'],
+    otros: ['Otros', '#607d8b', 'M6 12h.01M12 12h.01M18 12h.01']
+  };
+  const DIAS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+  function rubroPorNombre(nombre, categoria) {
+    if (categoria === 'reserva') return 'ahorro';
+    const n = String(nombre).toLowerCase();
+    if (/alquiler|expensa|hipoteca/.test(n)) return 'vivienda';
+    if (/luz|gas|agua|endeza|internet|tuenti|celular|tel[eé]fono|servicios gen/.test(n)) return 'servicios';
+    if (/chatgpt|claude|netflix|spotify|disney|youtube|canva/.test(n)) return 'suscripciones';
+    if (/sucuchito|tienda|publicidad/.test(n)) return 'negocio';
+    if (/escuela|curso|cuota escolar|facultad/.test(n)) return 'educacion';
+    if (/servicios sociales|obra social|prepaga|salud/.test(n)) return 'salud';
+    return 'otros';
+  }
+  const esRubro = (r) => Object.prototype.hasOwnProperty.call(RUBROS, r);
+  const extrasConcepto = (c) => ({
+    rubro: esRubro(c.rubro) ? c.rubro : rubroPorNombre(c.nombre, c.categoria),
+    debito: c.debito === true,
+    cuotas: Number(c.cuotas) > 0 ? Math.round(Number(c.cuotas)) : null,
+    cuotaDesde: /^\d{4}-\d{2}$/.test(c.cuotaDesde) ? c.cuotaDesde : null
+  });
+  const difMeses = (a, b) => { const [y1, m1] = a.split('-').map(Number); const [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1); };
+  const nroCuota = (c, clave) => (c.cuotas && c.cuotaDesde ? difMeses(c.cuotaDesde, clave) + 1 : null);
+  const activoEn = (c, clave) => { const n = nroCuota(c, clave); return c.activo && (n === null || (n >= 1 && n <= c.cuotas)); };
 
   const CATEGORIAS = { consumo: 'Consumo', reserva: 'Reserva/Ahorro' };
 
@@ -19,7 +58,7 @@
   ];
   const MEDIOS_INICIALES = ['Francés', 'ARQ', 'Mercado Pago', 'Cuenta DNI'];
 
-  const TITULOS = { mes: 'Este mes', resumen: 'Resumen', historial: 'Historial', config: 'Configuración' };
+  const TITULOS = { inicio: 'Gastos Ju', mes: 'Gastos fijos', hormiga: 'Gastos hormiga', debitos: 'Débitos', avisos: 'Avisos y promos', historial: 'Historial', config: 'Ajustes' };
 
   const ICON = {
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
@@ -101,10 +140,10 @@
       conceptos: CONCEPTOS_INICIALES.map(([nombre, categoria], i) => ({
         id: uid(), nombre, categoria,
         montoEstimado: null, vencimientoDia: null, medioSugeridoId: null, alias: '',
-        activo: true, orden: i
+        activo: true, orden: i, ...extrasConcepto({ nombre, categoria })
       })),
-      medios: MEDIOS_INICIALES.map((nombre) => ({ id: uid(), nombre })),
-      meses: {}
+      medios: MEDIOS_INICIALES.map((nombre) => ({ id: uid(), nombre, cierreDia: null, vencDia: null })),
+      meses: {}, hormiga: [], ingresos: [], promos: [], topeHormiga: null
     };
   }
 
@@ -120,7 +159,20 @@
   function normalizar(d) {
     const medios = d.medios
       .filter((m) => m && typeof m.nombre === 'string' && m.nombre.trim())
-      .map((m) => ({ id: String(m.id || uid()), nombre: m.nombre.trim() }));
+      .map((m) => ({ id: String(m.id || uid()), nombre: m.nombre.trim(), cierreDia: diaOrNull(m.cierreDia), vencDia: diaOrNull(m.vencDia) }));
+    const lista = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+    const hormiga = lista(d.hormiga).filter((g) => esFecha(g.fecha) && Number(g.monto) > 0).map((g) => ({
+      id: String(g.id || uid()), fecha: g.fecha, monto: Number(g.monto), rubro: esRubro(g.rubro) ? g.rubro : 'otros',
+      medioId: g.medioId ? String(g.medioId) : null, medioNombre: g.medioNombre ? String(g.medioNombre) : null, nota: String(g.nota || '')
+    }));
+    const ingresos = lista(d.ingresos).filter((g) => esFecha(g.fecha) && Number(g.monto) > 0).map((g) => ({
+      id: String(g.id || uid()), fecha: g.fecha, monto: Number(g.monto), nombre: String(g.nombre || 'Ingreso')
+    }));
+    const promos = lista(d.promos).filter((p) => p.titulo).map((p) => ({
+      id: String(p.id || uid()), titulo: String(p.titulo), medioId: p.medioId ? String(p.medioId) : null,
+      dias: Array.isArray(p.dias) ? p.dias.map(Number).filter((n) => n >= 0 && n <= 6) : [],
+      desde: esFecha(p.desde) ? p.desde : null, hasta: esFecha(p.hasta) ? p.hasta : null, nota: String(p.nota || '')
+    }));
     const conceptos = d.conceptos
       .filter((c) => c && typeof c.nombre === 'string' && c.nombre.trim())
       .map((c, i) => ({
@@ -132,6 +184,7 @@
         medioSugeridoId: c.medioSugeridoId ? String(c.medioSugeridoId) : null,
         alias: typeof c.alias === 'string' ? c.alias.trim() : '',
         activo: c.activo !== false,
+        ...extrasConcepto(c),
         orden: Number.isFinite(Number(c.orden)) ? Number(c.orden) : i
       }));
     const meses = {};
@@ -146,6 +199,7 @@
         vencimientoDia: diaOrNull(p.vencimientoDia),
         medioSugeridoId: p.medioSugeridoId ? String(p.medioSugeridoId) : null,
         alias: typeof p.alias === 'string' ? p.alias : '',
+        ...extrasConcepto(p),
         orden: Number.isFinite(Number(p.orden)) ? Number(p.orden) : i,
         estado: p.estado === 'pagado' ? 'pagado' : 'pendiente',
         montoPagado: numOrNull(p.montoPagado),
@@ -156,7 +210,7 @@
       }));
       meses[k] = { pagos };
     });
-    return { version: VERSION_DATOS, conceptos, medios, meses };
+    return { version: VERSION_DATOS, conceptos, medios, meses, hormiga, ingresos, promos, topeHormiga: numOrNull(d.topeHormiga) };
   }
 
   function cargar() {
@@ -189,11 +243,17 @@
     return guardadoOk;
   }
 
+  // Copia única de lo que había antes de esta versión, por las dudas.
+  try {
+    const previo = localStorage.getItem(STORAGE_KEY);
+    if (previo && !localStorage.getItem(`${STORAGE_KEY}.antes_v2`)) localStorage.setItem(`${STORAGE_KEY}.antes_v2`, previo);
+  } catch (e) { /* sin espacio */ }
+
   let state = cargar();
   const esPrimeraVez = state === null;
   if (esPrimeraVez) state = estadoInicial();
 
-  const ui = { tab: 'mes', mes: mesActual(), ultimoMesVisto: mesActual() };
+  const ui = { tab: 'inicio', mes: mesActual(), ultimoMesVisto: mesActual() };
   try {
     const t = sessionStorage.getItem('gastosJu.tab');
     if (t && TITULOS[t]) ui.tab = t;
@@ -211,7 +271,7 @@
     return {
       id: uid(), conceptoId: c.id, nombre: c.nombre, categoria: c.categoria,
       montoEstimado: c.montoEstimado, vencimientoDia: c.vencimientoDia,
-      medioSugeridoId: c.medioSugeridoId, alias: c.alias, orden: c.orden,
+      medioSugeridoId: c.medioSugeridoId, alias: c.alias, orden: c.orden, ...extrasConcepto(c),
       estado: 'pendiente', montoPagado: null, medioUsadoId: null, medioUsadoNombre: null,
       fechaPago: null, nota: ''
     };
@@ -222,7 +282,7 @@
   function asegurarMes(clave, forzar = false) {
     if (state.meses[clave]) return true;
     if (clave < mesActual() && !forzar) return false;
-    state.meses[clave] = { pagos: conceptosOrdenados().filter((c) => c.activo).map(pagoDesdeConcepto) };
+    state.meses[clave] = { pagos: conceptosOrdenados().filter((c) => activoEn(c, clave)).map(pagoDesdeConcepto) };
     guardar();
     return true;
   }
@@ -237,18 +297,18 @@
       mes.pagos = mes.pagos.filter((p) => {
         if (p.estado === 'pagado') return true;
         const c = conceptoPorId(p.conceptoId);
-        return c && c.activo;
+        return c && activoEn(c, clave);
       });
       mes.pagos.forEach((p) => {
         if (p.estado === 'pagado') return;
         const c = conceptoPorId(p.conceptoId);
         Object.assign(p, {
           nombre: c.nombre, categoria: c.categoria, montoEstimado: c.montoEstimado,
-          vencimientoDia: c.vencimientoDia, medioSugeridoId: c.medioSugeridoId, alias: c.alias, orden: c.orden
+          vencimientoDia: c.vencimientoDia, medioSugeridoId: c.medioSugeridoId, alias: c.alias, orden: c.orden, ...extrasConcepto(c)
         });
       });
       conceptosOrdenados().forEach((c) => {
-        if (c.activo && !mes.pagos.some((p) => p.conceptoId === c.id)) mes.pagos.push(pagoDesdeConcepto(c));
+        if (activoEn(c, clave) && !mes.pagos.some((p) => p.conceptoId === c.id)) mes.pagos.push(pagoDesdeConcepto(c));
       });
     });
   }
@@ -370,15 +430,14 @@
       else b.removeAttribute('aria-current');
     });
     $('#titulo').textContent = TITULOS[ui.tab];
-    const conMes = ui.tab === 'mes' || ui.tab === 'resumen';
+    const conMes = ui.tab === 'inicio' || ui.tab === 'mes' || ui.tab === 'hormiga';
     $('#monthNav').hidden = !conMes;
     $('#mesLabel').textContent = nombreMes(ui.mes);
     $('#irHoy').hidden = ui.mes === mesActual();
 
-    if (ui.tab === 'mes') main.innerHTML = vistaMes();
-    else if (ui.tab === 'resumen') main.innerHTML = vistaResumen();
-    else if (ui.tab === 'historial') main.innerHTML = vistaHistorial();
-    else main.innerHTML = vistaConfig();
+    const vistas = { inicio: vistaInicio, mes: vistaMes, hormiga: vistaHormiga, debitos: vistaDebitos, avisos: vistaAvisos, historial: vistaHistorial, config: vistaConfig };
+    main.innerHTML = vistas[ui.tab]();
+    pintarCabecera();
   }
 
   function irATab(tab) {
@@ -451,6 +510,9 @@
       const medio = nombreMedio(p.medioSugeridoId);
       if (medio) meta.push(`<span>· ${esc(medio)}</span>`);
     }
+    if (p.debito) meta.push('<span class="badge">Débito</span>');
+    const cuota = nroCuota(p, clave);
+    if (cuota) meta.push(`<span class="badge">Cuota ${cuota}/${p.cuotas}</span>`);
     if (p.categoria === 'reserva') meta.push('<span class="badge reserva">Reserva</span>');
 
     const icono = est === 'pagado' ? ICON.check : est === 'vencido' ? ICON.alerta : '';
@@ -577,6 +639,11 @@
       : '<li class="empty">No hay medios de pago.</li>';
 
     return `<div class="notice">${ICON.info}<span>Tus datos se guardan solo en este teléfono. Exportá un respaldo cada tanto.</span></div>
+      <div class="stack" style="margin-top:12px">
+        <button type="button" class="btn btn-secondary btn-block" data-action="ir" data-tab="historial">Ver historial de meses</button>
+        <button type="button" class="btn btn-secondary btn-block" data-action="nuevo-ingreso">+ Cargar un ingreso</button>
+        <button type="button" class="btn btn-secondary btn-block" data-action="tope">Tope de gastos hormiga</button>
+      </div>
 
       <h2 class="section-title">Conceptos · Consumo</h2>
       ${lista('consumo')}
@@ -746,7 +813,7 @@
   function abrirConcepto(id) {
     const c = id ? conceptoPorId(id) : null;
     const nuevo = !c;
-    const d = c || { nombre: '', categoria: 'consumo', montoEstimado: null, vencimientoDia: null, medioSugeridoId: null, alias: '', activo: true };
+    const d = c || { nombre: '', categoria: 'consumo', montoEstimado: null, vencimientoDia: null, medioSugeridoId: null, alias: '', activo: true, debito: ui.tab === 'debitos', rubro: '', cuotas: null, cuotaDesde: null };
     const opcionesMedio = [{ valor: '', texto: 'Ninguno' }].concat(state.medios.map((m) => ({ valor: m.id, texto: m.nombre })));
 
     abrirSheet(nuevo ? 'Nuevo concepto' : 'Editar concepto', nuevo ? '' : esc(c.nombre), `
@@ -768,8 +835,24 @@
           <div class="input-money"><span>$</span><input type="text" id="cMonto" inputmode="decimal" value="${esc(montoParaInput(d.montoEstimado))}" placeholder="0,00"></div>
           <span class="error" id="errEstimado" hidden>Ingresá un monto válido, por ejemplo 12.345,67</span>
         </div>
+        <div class="field">
+          <label for="cRubro">Rubro (color en el gráfico)</label>
+          <select id="cRubro"><option value="">Automático según el nombre</option>${opcionesRubro(d.rubro)}</select>
+        </div>
+        <div class="toggle-line">
+          <span class="label">Se paga por débito automático</span>
+          <label class="switch"><input type="checkbox" role="switch" id="cDebito" ${d.debito ? 'checked' : ''} aria-label="Débito automático"><span class="track"></span></label>
+        </div>
+        <div class="field">
+          <label for="cCuotas">Si es en cuotas: total de cuotas</label>
+          <input type="number" id="cCuotas" inputmode="numeric" min="1" max="120" value="${esc(d.cuotas || '')}" placeholder="Dejalo vacío si no">
+        </div>
+        <div class="field">
+          <label for="cCuotaNro">Cuota que pagás este mes</label>
+          <input type="number" id="cCuotaNro" inputmode="numeric" min="1" max="120" value="${esc(d.cuotas ? nroCuota(d, mesActual()) : '')}" placeholder="Ej.: 3">
+        </div>
         <div class="field" id="campoDia">
-          <label for="cDia">Día de vencimiento (opcional)</label>
+          <label for="cDia">Día de vencimiento o de débito (opcional)</label>
           <input type="number" id="cDia" inputmode="numeric" min="1" max="31" value="${esc(d.vencimientoDia || '')}" placeholder="1 a 31">
           <span class="hint">Si el mes tiene menos días, vence el último día.</span>
           <span class="error" id="errDia" hidden>Tiene que ser un número del 1 al 31.</span>
@@ -819,6 +902,12 @@
         alias: $('#cAlias').value.trim(),
         activo: $('#cActivo').checked
       };
+      const total = Math.floor(Number($('#cCuotas').value)) || 0;
+      const nro = Math.floor(Number($('#cCuotaNro').value)) || 1;
+      Object.assign(datos, extrasConcepto({
+        nombre, categoria: datos.categoria, rubro: $('#cRubro').value, debito: $('#cDebito').checked,
+        cuotas: total, cuotaDesde: total > 0 ? sumarMeses(mesActual(), 1 - nro) : null
+      }));
       if (nuevo) {
         const orden = state.conceptos.reduce((m, x) => Math.max(m, x.orden), -1) + 1;
         state.conceptos.push({ id: uid(), orden, ...datos });
@@ -903,6 +992,8 @@
           <input type="text" id="mNombre" value="${esc(m.nombre)}" maxlength="40">
           <span class="error" id="errMedio" hidden></span>
         </div>
+        <div class="field"><label for="mCierre">Si es tarjeta: día de cierre</label><input type="number" id="mCierre" inputmode="numeric" min="1" max="31" value="${esc(m.cierreDia || '')}"></div>
+        <div class="field"><label for="mVenc">Día de vencimiento del resumen</label><input type="number" id="mVenc" inputmode="numeric" min="1" max="31" value="${esc(m.vencDia || '')}"></div>
         <div class="stack">
           <button type="submit" class="btn btn-primary btn-block">Guardar</button>
           <button type="button" class="btn btn-secondary btn-block" data-action="cerrar-sheet">Cancelar</button>
@@ -917,6 +1008,8 @@
       $('#errMedio').hidden = !err;
       if (err) return;
       m.nombre = nombre;
+      m.cierreDia = diaOrNull($('#mCierre').value);
+      m.vencDia = diaOrNull($('#mVenc').value);
       guardar();
       cerrarSheet();
       render();
@@ -1007,6 +1100,8 @@
     });
     // Punto y coma y coma decimal: así lo abre bien Excel configurado en español.
     const csv = '﻿' + filas.map((f) => f.map(celda).join(';')).join('\r\n');
+    state.hormiga.forEach((g) => filas.push([g.fecha.slice(0, 7), 'Gasto hormiga', RUBROS[g.rubro][0], '', 'Pagado', num(g.monto), nombreMedio(g.medioId, g.medioNombre), fechaLarga(g.fecha), '', '', g.nota]));
+    state.ingresos.forEach((g) => filas.push([g.fecha.slice(0, 7), g.nombre, 'Ingreso', '', 'Cobrado', num(g.monto), '', fechaLarga(g.fecha), '', '', '']));
     descargar(`gastos-ju-${hoyISO()}.csv`, csv, 'text/csv;charset=utf-8');
   }
 
@@ -1038,6 +1133,310 @@
     render();
     toast('Respaldo importado');
   }
+
+  // ============================================================
+  // Secciones nuevas: Inicio, Hormiga, Débitos y Avisos
+  // ============================================================
+  const opcionesRubro = (sel) => Object.entries(RUBROS).map(([k, r]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${r[0]}</option>`).join('');
+  const icoRubro = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${RUBROS[k][2]}"/></svg>`;
+  const corto = (n) => '$ ' + Math.round(n).toLocaleString('es-AR');
+  const suma = (l) => l.reduce((t, x) => t + x.monto, 0);
+  const diasHasta = (iso) => Math.round((new Date(iso + 'T12:00') - new Date(hoyISO() + 'T12:00')) / 864e5);
+  const cuando = (n) => (n < 0 ? `venció hace ${-n} día${n === -1 ? '' : 's'}` : n === 0 ? 'hoy' : n === 1 ? 'mañana' : `en ${n} días`);
+  const hormigaDe = (clave) => state.hormiga.filter((g) => g.fecha.startsWith(clave));
+  const ingresosDe = (clave) => state.ingresos.filter((g) => g.fecha.startsWith(clave));
+  const pagosDe = (clave) => (state.meses[clave] ? state.meses[clave].pagos
+    : clave >= mesActual() ? conceptosOrdenados().filter((c) => activoEn(c, clave)).map(pagoDesdeConcepto) : []);
+
+  // Todo lo que se gasta en el mes: fijos (pagado o estimado) + hormiga.
+  function gastosDe(clave) {
+    const fijos = pagosDe(clave).map((p) => ({
+      rubro: p.rubro || 'otros',
+      monto: (p.estado === 'pagado' ? p.montoPagado : p.montoEstimado) || 0,
+      fecha: p.estado === 'pagado' && p.fechaPago && p.fechaPago.startsWith(clave) ? p.fechaPago : null
+    }));
+    return fijos.concat(hormigaDe(clave));
+  }
+
+  function pintarCabecera() {
+    const gasto = suma(gastosDe(ui.mes));
+    const ingreso = suma(ingresosDe(ui.mes));
+    $('#headGasto').textContent = corto(gasto);
+    $('#headDisp').textContent = ingreso ? corto(ingreso - gasto) : 'Cargar';
+    $('#headStats').hidden = !(ui.tab === 'inicio' || ui.tab === 'mes' || ui.tab === 'hormiga');
+    const n = avisosActuales().length;
+    $('#badge').textContent = n;
+    $('#badge').hidden = !n;
+  }
+
+  // ---------- Inicio ----------
+  function vistaInicio() {
+    const clave = ui.mes;
+    asegurarMes(clave);
+    const gastos = gastosDe(clave);
+    const total = suma(gastos);
+    const ingreso = suma(ingresosDe(clave));
+    const porRubro = {};
+    gastos.forEach((g) => { porRubro[g.rubro] = (porRubro[g.rubro] || 0) + g.monto; });
+
+    let desde = 0;
+    const arcos = Object.keys(RUBROS).filter((k) => porRubro[k] > 0).map((k) => {
+      const pct = (porRubro[k] / total) * 100;
+      const arco = `<circle cx="21" cy="21" r="15.9155" pathLength="100" stroke="${RUBROS[k][1]}" stroke-dasharray="${Math.max(pct - .6, .4)} ${100 - Math.max(pct - .6, .4)}" stroke-dashoffset="${-desde}"/>`;
+      desde += pct;
+      return arco;
+    }).join('');
+
+    const botones = Object.entries(RUBROS).map(([k, r], i) => `<button type="button" class="rubro r${i} ${porRubro[k] ? '' : 'vacio'}" data-action="nuevo-hormiga" data-rubro="${k}" style="--c:${r[1]}">
+      <span class="rn">${r[0]}</span><span class="rc">${icoRubro(k)}</span><span class="rm">${corto(porRubro[k] || 0)}</span></button>`).join('');
+
+    // Barras por día: lo que efectivamente salió.
+    const dias = Array.from({ length: diasDelMes(clave) }, () => ({}));
+    gastos.filter((g) => g.fecha).forEach((g) => { const d = dias[Number(g.fecha.slice(8)) - 1]; d[g.rubro] = (d[g.rubro] || 0) + g.monto; });
+    const totDia = dias.map((d) => Object.values(d).reduce((a, b) => a + b, 0));
+    const max = Math.max(1, ...totDia);
+    const barras = dias.map((d, i) => `<div class="dia" title="Día ${i + 1}: ${corto(totDia[i])}">${Object.entries(d).map(([k, v]) => `<i style="height:${(v / max) * 100}%;background:${RUBROS[k][1]}"></i>`).join('')}</div>`).join('');
+    const salio = totDia.reduce((a, b) => a + b, 0);
+    const corridos = clave === mesActual() ? Number(hoyISO().slice(8)) : diasDelMes(clave);
+    const hoyTot = clave === mesActual() ? totDia[corridos - 1] : 0;
+    const semana = gastos.filter((g) => g.fecha && diasHasta(g.fecha) <= 0 && diasHasta(g.fecha) > -7).reduce((a, g) => a + g.monto, 0);
+
+    const lista = Object.entries(porRubro).filter((e) => e[1] > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li style="--c:${RUBROS[k][1]}">
+      <span class="rc">${icoRubro(k)}</span><div><div class="top"><span>${RUBROS[k][0]}</span><b>${money(v)}</b></div>
+      <div class="linea"><span style="width:${(v / total) * 100}%"></span><em>${Math.round((v / total) * 100)}%</em></div></div></li>`).join('');
+
+    const previo = suma(gastosDe(sumarMeses(clave, -1)));
+    const comp = previo > 0 && total > 0
+      ? `<p class="cat-sub">${total >= previo ? '▲' : '▼'} ${Math.abs(Math.round((total / previo - 1) * 100))}% contra ${esc(nombreMes(sumarMeses(clave, -1)))} (${corto(previo)})</p>` : '';
+
+    const porMedio = Object.entries(totales(clave).porMedio);
+    hormigaDe(clave).forEach((g) => {
+      const n = nombreMedio(g.medioId, g.medioNombre) || 'Sin medio';
+      const f = porMedio.find((x) => x[0] === n);
+      if (f) f[1] += g.monto; else porMedio.push([n, g.monto]);
+    });
+
+    return `<div class="rueda">${botones}
+        <div class="dona"><svg viewBox="0 0 42 42" role="img" aria-label="Gastos por rubro"><circle cx="21" cy="21" r="15.9155" stroke="#23262e"/>${arcos}</svg>
+          <div class="centro"><span>Gastos</span><b class="rojo">${corto(total)}</b><small class="verde">${corto(ingreso)}</small></div></div>
+      </div>
+      <p class="cat-sub" style="text-align:center">Tocá un rubro para anotar un gasto.</p>
+      ${total ? '' : '<div class="card empty-state"><p>Cargá los montos de tus gastos fijos para ver el gráfico.</p><button type="button" class="btn btn-primary" data-action="ir" data-tab="mes">Ir a gastos fijos</button></div>'}
+      <section class="card balance"><span>Balance</span><b class="${ingreso - total < 0 ? 'rojo' : 'verde'}">${ingreso ? money(ingreso - total) : 'Falta cargar ingresos'}</b>
+        <div class="duo"><div class="g"><span>Gastos</span><b>${corto(total)}</b></div><button type="button" class="i" data-action="nuevo-ingreso"><span>Ingresos +</span><b>${corto(ingreso)}</b></button></div>
+        ${ingresosDe(clave).map((g) => `<button type="button" class="mini" data-action="editar-ingreso" data-id="${esc(g.id)}"><span>${esc(g.nombre)} · ${ddmm(g.fecha)}</span><b>${money(g.monto)}</b></button>`).join('')}
+        ${comp}</section>
+      <section class="card"><div class="barras">${barras}</div>
+        <div class="tri"><div><span>Día (prom.)</span><b>${corto(salio / corridos)}</b></div><div><span>Hoy</span><b>${corto(hoyTot)}</b></div><div><span>Semana</span><b>${corto(semana)}</b></div></div>
+        <ul class="ranking">${lista}</ul></section>
+      ${porMedio.length ? `<h2 class="section-title">Pagado por medio de pago</h2><section class="card">${porMedio.sort((a, b) => b[1] - a[1]).map((m) => `<div class="stat"><span class="label">${esc(m[0])}</span><span class="value">${money(m[1])}</span></div>`).join('')}</section>` : ''}`;
+  }
+
+  // ---------- Gastos hormiga ----------
+  function vistaHormiga() {
+    const clave = ui.mes;
+    const lista = hormigaDe(clave).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const total = suma(lista);
+    const hoy = suma(state.hormiga.filter((g) => g.fecha === hoyISO()));
+    const semana = suma(state.hormiga.filter((g) => diasHasta(g.fecha) <= 0 && diasHasta(g.fecha) > -7));
+    const tope = state.topeHormiga;
+    const porRubro = {};
+    lista.forEach((g) => { porRubro[g.rubro] = (porRubro[g.rubro] || 0) + g.monto; });
+    const mayor = Object.entries(porRubro).sort((a, b) => b[1] - a[1])[0];
+    let fecha = '';
+    const items = lista.map((g) => {
+      const cab = g.fecha !== fecha ? `<li class="fecha">${fechaLarga(g.fecha)}</li>` : '';
+      fecha = g.fecha;
+      return `${cab}<li class="row"><button type="button" class="row-main" data-action="editar-hormiga" data-id="${esc(g.id)}">
+        <span class="rc" style="--c:${RUBROS[g.rubro][1]}">${icoRubro(g.rubro)}</span>
+        <span class="row-body"><span class="row-top"><span class="row-name">${esc(g.nota || RUBROS[g.rubro][0])}</span><span class="row-amount">${money(g.monto)}</span></span>
+        <span class="row-meta">${esc([g.nota ? RUBROS[g.rubro][0] : '', nombreMedio(g.medioId, g.medioNombre)].filter(Boolean).join(' · '))}</span></span></button></li>`;
+    }).join('');
+
+    return `<section class="card"><div class="tri"><div><span>Hoy</span><b>${corto(hoy)}</b></div><div><span>Semana</span><b>${corto(semana)}</b></div><div><span>Mes</span><b class="rojo">${corto(total)}</b></div></div>
+      ${tope ? `<div class="bar"><span style="width:${Math.min(100, (total / tope) * 100)}%;background:${total > tope ? 'var(--danger)' : total > tope * .8 ? 'var(--warn)' : 'var(--ok)'}"></span></div>
+      <p class="cat-sub">${total > tope ? `Te pasaste ${corto(total - tope)} del tope` : `Te quedan ${corto(tope - total)} de ${corto(tope)}`}</p>` : ''}
+      <button type="button" class="text-btn" data-action="tope">${tope ? 'Cambiar tope' : 'Ponerme un tope mensual'}</button></section>
+      <button type="button" class="btn btn-primary btn-block" style="margin-top:12px" data-action="nuevo-hormiga">+ Anotar gasto</button>
+      ${mayor ? `<section class="card" style="margin-top:12px">Donde más se te va: <b>${RUBROS[mayor[0]][0]}</b> (${corto(mayor[1])}). Si lo bajás a la mitad todos los meses, son <b class="verde">${corto(mayor[1] * 6)}</b> al año.</section>` : ''}
+      <ul class="list" style="margin-top:12px">${items || '<li class="card empty-state">Todavía no anotaste gastos hormiga este mes.</li>'}</ul>`;
+  }
+
+  // ---------- Débitos y vencimientos ----------
+  function proximos(dias) {
+    const res = [];
+    [mesActual(), sumarMeses(mesActual(), 1)].forEach((clave) => {
+      pagosDe(clave).forEach((p) => {
+        if (p.estado === 'pagado' || !p.vencimientoDia) return;
+        const fecha = fechaVencimiento(p, clave);
+        const n = diasHasta(fecha);
+        if (n <= dias) res.push({ p, clave, fecha, n });
+      });
+    });
+    return res.sort((a, b) => a.fecha.localeCompare(b.fecha));
+  }
+
+  function linkCalendario(c) {
+    const hoy = mesActual();
+    let clave = hoy;
+    if (`${hoy}-${pad2(Math.min(c.vencimientoDia, diasDelMes(hoy)))}` < hoyISO()) clave = sumarMeses(hoy, 1);
+    const inicio = new Date(`${clave}-${pad2(Math.min(c.vencimientoDia, diasDelMes(clave)))}T12:00`);
+    const fin = new Date(inicio.getTime() + 864e5);
+    const f = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+    let regla = `RRULE:FREQ=MONTHLY;${c.vencimientoDia > 28 ? `BYMONTHDAY=${[28, 29, 30, 31].filter((n) => n <= c.vencimientoDia)};BYSETPOS=-1` : `BYMONTHDAY=${c.vencimientoDia}`}`;
+    if (c.cuotas && nroCuota(c, clave) <= c.cuotas) regla += `;COUNT=${c.cuotas - nroCuota(c, clave) + 1}`;
+    const q = new URLSearchParams({ action: 'TEMPLATE', text: `Débito: ${c.nombre}`, dates: `${f(inicio)}/${f(fin)}`, recur: regla, details: 'Dejar la plata preparada (Gastos Ju).' });
+    return `https://calendar.google.com/calendar/render?${q}`;
+  }
+
+  function vistaDebitos() {
+    asegurarMes(mesActual());
+    const cercanos = proximos(30).filter((x) => x.p.debito);
+    const porCuenta = {};
+    cercanos.forEach((x) => {
+      const n = nombreMedio(x.p.medioSugeridoId) || 'Sin cuenta elegida';
+      porCuenta[n] = (porCuenta[n] || 0) + (x.p.montoEstimado || 0);
+    });
+    const total = Object.values(porCuenta).reduce((a, b) => a + b, 0);
+    const debitos = conceptosOrdenados().filter((c) => c.debito && activoEn(c, mesActual()));
+    const filas = cercanos.map((x) => `<li class="row ${x.n < 0 ? 'vencido' : x.n <= 3 ? 'hoy' : ''}"><button type="button" class="row-main" data-action="pagar" data-id="${esc(x.p.conceptoId)}" data-mes="${x.clave}">
+      <span class="cuando"><b>${x.fecha.slice(8)}</b><small>${x.fecha.slice(5, 7)}</small></span>
+      <span class="row-body"><span class="row-top"><span class="row-name">${esc(x.p.nombre)}</span><span class="row-amount">${x.p.montoEstimado != null ? money(x.p.montoEstimado) : 'Sin monto'}</span></span>
+      <span class="row-meta">${esc(cuando(x.n))} · ${esc(nombreMedio(x.p.medioSugeridoId) || 'sin cuenta')}</span></span></button></li>`).join('');
+
+    return `<section class="card balance"><span>Dejar preparado (próximos 30 días)</span><b class="grande">${money(total)}</b>
+        ${Object.entries(porCuenta).map(([n, v]) => `<div class="stat"><span class="label">${esc(n)}</span><span class="value">${money(v)}</span></div>`).join('')}
+        ${cercanos.some((x) => x.p.montoEstimado == null) ? '<p class="cat-sub">Hay débitos sin monto: el total está incompleto.</p>' : ''}</section>
+      <h2 class="section-title">Próximos débitos</h2>
+      <ul class="list">${filas || `<li class="card empty-state">${debitos.length ? 'No hay débitos pendientes con fecha en los próximos 30 días.' : 'Todavía no marcaste servicios como débito automático. Elegilos abajo.'}</li>`}</ul>
+      <h2 class="section-title">Mis servicios: tocá para poner fecha, monto y cuenta</h2>
+      <ul class="cfg-list">${conceptosOrdenados().filter((c) => activoEn(c, mesActual()) && c.categoria !== 'reserva').map((c) => `<li class="cfg-row">
+        <button type="button" class="cfg-main" data-action="editar-concepto" data-id="${esc(c.id)}"><span class="cfg-name">${esc(c.nombre)}${c.debito ? ' <span class="badge ok">Débito</span>' : ''}</span>
+        <span class="cfg-meta">${esc([c.vencimientoDia ? `día ${c.vencimientoDia}` : 'sin fecha', c.montoEstimado != null ? money(c.montoEstimado) : 'sin monto', nombreMedio(c.medioSugeridoId)].filter(Boolean).join(' · '))}</span></button>
+        ${c.debito && c.vencimientoDia ? `<a class="text-btn" href="${esc(linkCalendario(c))}" target="_blank" rel="noopener">Recordarme</a>` : ''}</li>`).join('')}</ul>
+      <p class="cat-sub">“Recordarme” lo agrega a Google Calendar todos los meses, así te avisa con la app cerrada.</p>
+      <button type="button" class="btn btn-primary btn-block" style="margin-top:12px" data-action="nuevo-concepto">+ Agregar servicio por débito</button>`;
+  }
+
+  // ---------- Avisos y promos ----------
+  const promoVigente = (p) => (!p.desde || p.desde <= hoyISO()) && (!p.hasta || p.hasta >= hoyISO());
+  const promoHoy = (p) => promoVigente(p) && (!p.dias.length || p.dias.includes(new Date().getDay()));
+
+  function avisosActuales() {
+    const res = proximos(5).map((x) => ({
+      tipo: x.n < 0 ? 'danger' : 'warn',
+      texto: `${x.n < 0 ? `${x.p.nombre} ${cuando(x.n)}` : `${x.p.debito ? 'Débito' : 'Vence'} ${x.p.nombre} ${cuando(x.n)}`}${x.p.montoEstimado != null ? ': ' + money(x.p.montoEstimado) : ''}`
+    }));
+    state.promos.filter(promoHoy).forEach((p) => res.push({ tipo: 'ok', texto: `Hoy: ${p.titulo}${nombreMedio(p.medioId) ? ' con ' + nombreMedio(p.medioId) : ''}` }));
+    state.promos.filter((p) => promoVigente(p) && p.hasta && diasHasta(p.hasta) <= 3).forEach((p) => res.push({ tipo: 'warn', texto: `La promo “${p.titulo}” termina ${cuando(diasHasta(p.hasta))}` }));
+    state.medios.forEach((m) => [['cierreDia', 'Cierra'], ['vencDia', 'Vence el resumen de']].forEach(([campo, txt]) => {
+      if (!m[campo]) return;
+      const k = `${mesActual()}-${pad2(Math.min(m[campo], diasDelMes(mesActual())))}`;
+      const n = diasHasta(k);
+      if (n >= 0 && n <= 5) res.push({ tipo: 'warn', texto: `${txt} ${m.nombre} ${cuando(n)}` });
+    }));
+    const h = suma(hormigaDe(mesActual()));
+    if (state.topeHormiga && h > state.topeHormiga * .8) res.push({ tipo: h > state.topeHormiga ? 'danger' : 'warn', texto: `Gastos hormiga: ${corto(h)} de un tope de ${corto(state.topeHormiga)}` });
+    return res;
+  }
+
+  function vistaAvisos() {
+    asegurarMes(mesActual());
+    const avisos = avisosActuales();
+    const promos = state.promos.slice().sort((a, b) => promoVigente(b) - promoVigente(a));
+    return `<h2 class="section-title">Para hoy y los próximos días</h2>
+      <ul class="list">${avisos.map((a) => `<li class="card aviso ${a.tipo}">${esc(a.texto)}</li>`).join('') || '<li class="card empty-state">No hay nada urgente.</li>'}</ul>
+      <h2 class="section-title">Promos y beneficios de mis tarjetas</h2>
+      <ul class="list">${promos.map((p) => `<li class="row"><button type="button" class="row-main" data-action="editar-promo" data-id="${esc(p.id)}"><span class="row-body">
+        <span class="row-top"><span class="row-name">${esc(p.titulo)}</span><span class="badge ${promoVigente(p) ? 'ok' : ''}">${promoVigente(p) ? 'Vigente' : p.hasta && p.hasta < hoyISO() ? 'Terminada' : 'Todavía no'}</span></span>
+        <span class="row-meta">${esc([nombreMedio(p.medioId), p.dias.length ? p.dias.map((d) => DIAS[d]).join(', ') : 'Todos los días', p.hasta ? 'hasta ' + fechaLarga(p.hasta) : '', p.nota].filter(Boolean).join(' · '))}</span></span></button></li>`).join('') || '<li class="card empty-state">Anotá acá las promos de tus bancos y billeteras. El día que correspondan aparecen arriba.</li>'}</ul>
+      <button type="button" class="btn btn-primary btn-block" style="margin-top:12px" data-action="nueva-promo">+ Agregar promo</button>`;
+  }
+
+  // ---------- Formularios nuevos ----------
+  function formulario(titulo, campos, alGuardar, alBorrar) {
+    abrirSheet(titulo, '', `<form id="formX" novalidate autocomplete="off">${campos}
+      <span class="error" id="errX" hidden></span><div class="stack">
+      <button type="submit" class="btn btn-primary btn-block">Guardar</button>
+      ${alBorrar ? '<button type="button" class="btn btn-danger-outline btn-block" id="borrarX">Borrar</button>' : ''}
+      <button type="button" class="btn btn-secondary btn-block" data-action="cerrar-sheet">Cancelar</button></div></form>`);
+    const form = $('#formX');
+    const terminar = (msg) => { guardar(); cerrarSheet(); render(); toast(msg); };
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const error = alGuardar(form);
+      if (error) { $('#errX').textContent = error; $('#errX').hidden = false; return; }
+      terminar('Guardado');
+    });
+    if (alBorrar) $('#borrarX').addEventListener('click', async () => {
+      if (!await confirmar({ titulo: '¿Borrar?', mensaje: 'No se puede deshacer.', ok: 'Borrar', peligro: true })) return;
+      alBorrar();
+      terminar('Borrado');
+    });
+  }
+  const campoMonto = (v) => `<div class="field"><label for="xMonto">Monto</label><div class="input-money"><span>$</span><input type="text" id="xMonto" inputmode="decimal" value="${esc(montoParaInput(v))}" placeholder="0"></div></div>`;
+  const campoFecha = (id, etiqueta, v) => `<div class="field"><label for="${id}">${etiqueta}</label><input type="date" id="${id}" value="${esc(v || '')}"></div>`;
+  const campoTexto = (id, etiqueta, v, ej) => `<div class="field"><label for="${id}">${etiqueta}</label><input type="text" id="${id}" maxlength="80" value="${esc(v || '')}" placeholder="${ej}"></div>`;
+  const chipsMedio = (sel) => `<div class="field"><span class="label">Medio de pago</span>${chipsHTML('medio', state.medios.map((m) => ({ valor: m.id, texto: m.nombre })), sel)}</div>`;
+  const leerMonto = () => { const n = parseMonto($('#xMonto').value); return n > 0 ? n : null; };
+  const guardarEn = (lista, viejo, datos) => { if (viejo) Object.assign(viejo, datos); else state[lista].push({ id: uid(), ...datos }); };
+
+  function formHormiga(g, rubro) {
+    formulario(g ? 'Editar gasto' : 'Gasto hormiga',
+      `${campoMonto(g && g.monto)}<div class="field"><label for="xRubro">Rubro</label><select id="xRubro">${opcionesRubro(g ? g.rubro : rubro || 'comida')}</select></div>
+      ${chipsMedio(g && g.medioId)}${campoTexto('xNota', 'En qué (opcional)', g && g.nota, 'Ej.: café')}${campoFecha('xFecha', 'Fecha', g ? g.fecha : hoyISO())}`,
+      (form) => {
+        const monto = leerMonto();
+        if (!monto) return 'Ingresá un monto válido.';
+        const medioId = valorChip(form, 'medio');
+        const fecha = esFecha($('#xFecha').value) ? $('#xFecha').value : hoyISO();
+        guardarEn('hormiga', g, { monto, fecha, rubro: $('#xRubro').value, medioId, medioNombre: medioId ? nombreMedio(medioId) : null, nota: $('#xNota').value.trim() });
+        ui.mes = fecha.slice(0, 7);
+      }, g && (() => { state.hormiga = state.hormiga.filter((x) => x !== g); }));
+  }
+
+  function formIngreso(g) {
+    formulario(g ? 'Editar ingreso' : 'Nuevo ingreso',
+      `${campoTexto('xNombre', 'De qué', g && g.nombre, 'Ej.: sueldo, ventas')}${campoMonto(g && g.monto)}${campoFecha('xFecha', 'Fecha', g ? g.fecha : (ui.mes === mesActual() ? hoyISO() : ui.mes + '-01'))}`,
+      () => {
+        const monto = leerMonto();
+        if (!monto || !esFecha($('#xFecha').value)) return 'Completá monto y fecha.';
+        guardarEn('ingresos', g, { monto, fecha: $('#xFecha').value, nombre: $('#xNombre').value.trim() || 'Ingreso' });
+      }, g && (() => { state.ingresos = state.ingresos.filter((x) => x !== g); }));
+  }
+
+  function formPromo(p) {
+    formulario(p ? 'Editar promo' : 'Nueva promo',
+      `${campoTexto('xTitulo', 'Beneficio', p && p.titulo, 'Ej.: 20% en supermercado')}${chipsMedio(p && p.medioId)}
+      <div class="field"><span class="label">Días (ninguno = todos)</span><div class="dias">${DIAS.map((d, i) => `<label><input type="checkbox" value="${i}" ${p && p.dias.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
+      ${campoFecha('xDesde', 'Desde (opcional)', p && p.desde)}${campoFecha('xHasta', 'Hasta (opcional)', p && p.hasta)}${campoTexto('xNota', 'Tope o condiciones (opcional)', p && p.nota, 'Ej.: tope de reintegro')}`,
+      (form) => {
+        const titulo = $('#xTitulo').value.trim();
+        if (!titulo) return 'Escribí el beneficio.';
+        guardarEn('promos', p, {
+          titulo, medioId: valorChip(form, 'medio'), dias: [...form.querySelectorAll('.dias input:checked')].map((x) => Number(x.value)),
+          desde: $('#xDesde').value || null, hasta: $('#xHasta').value || null, nota: $('#xNota').value.trim()
+        });
+      }, p && (() => { state.promos = state.promos.filter((x) => x !== p); }));
+  }
+
+  const porId = (lista, id) => state[lista].find((x) => x.id === id);
+  const ACCIONES = {
+    'ir': (el) => irATab(el.dataset.tab),
+    'nuevo-hormiga': (el) => formHormiga(null, el.dataset.rubro),
+    'editar-hormiga': (el, id) => formHormiga(porId('hormiga', id)),
+    'nuevo-ingreso': () => formIngreso(null),
+    'editar-ingreso': (el, id) => formIngreso(porId('ingresos', id)),
+    'nueva-promo': () => formPromo(null),
+    'editar-promo': (el, id) => formPromo(porId('promos', id)),
+    'pagar': (el, id) => {
+      const clave = el.dataset.mes;
+      asegurarMes(clave, true);
+      const p = state.meses[clave].pagos.find((x) => x.conceptoId === id);
+      if (p) { ui.mes = clave; render(); abrirPago(p.id); }
+    },
+    'tope': () => formulario('Tope mensual de gastos hormiga', campoMonto(state.topeHormiga), () => { state.topeHormiga = leerMonto(); })
+  };
 
   // ============================================================
   // Eventos
@@ -1080,7 +1479,7 @@
       case 'exportar-json': exportarJSON(); break;
       case 'exportar-csv': exportarCSV(); break;
       case 'importar-json': $('#importFile').value = ''; $('#importFile').click(); break;
-      default: break;
+      default: if (ACCIONES[el.dataset.action]) ACCIONES[el.dataset.action](el, id); break;
     }
   });
 
