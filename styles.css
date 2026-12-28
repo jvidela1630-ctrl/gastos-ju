@@ -482,6 +482,13 @@ dialog::backdrop { background: rgba(5, 14, 12, .5); }
 .head-stats button { background: none; border: 0; color: #fff; padding: 0; }
 .head-stats span { display: block; font-size: .78rem; opacity: .85; }
 .head-stats b { font-size: 1.15rem; font-weight: 600; }
+.head-stats { align-items: center; }
+.head-stats .head-add { background: rgba(255,255,255,.18); border-radius: 12px; padding: 4px 18px; min-height: 48px; }
+.det { display: flex; flex-direction: column; text-align: left; min-width: 0; }
+.det small { color: var(--muted); }
+.mini { gap: 10px; align-items: center; min-height: 52px; }
+.mini b { white-space: nowrap; }
+.ranking li[data-action] { cursor: pointer; }
 .tabbar { grid-template-columns: repeat(5, 1fr); }
 .tabbar button { position: relative; font-size: .7rem; }
 .badge-n { position: absolute; top: 6px; left: 55%; background: var(--danger); color: #fff; border-radius: 99px; font-style: normal; font-size: .68rem; padding: 0 6px; }

@@ -1,11 +1,11 @@
 // Service worker de Control de gastos Ju: guarda la app para que funcione sin conexión.
 // Si cambiás algún archivo, subí el número de versión para forzar la actualización.
-const CACHE = 'gastos-ju-v2';
+const CACHE = 'gastos-ju-v3';
 const ARCHIVOS = [
   './',
   './index.html',
-  './styles.css?v=2',
-  './app.js?v=2',
+  './styles.css?v=3',
+  './app.js?v=3',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',

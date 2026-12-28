@@ -1160,10 +1160,7 @@
 
   function pintarCabecera() {
     const gasto = suma(gastosDe(ui.mes));
-    const ingreso = suma(ingresosDe(ui.mes));
     $('#headGasto').textContent = corto(gasto);
-    $('#headDisp').textContent = ingreso ? corto(ingreso - gasto) : 'Cargar';
-    $('#headStats').hidden = !(ui.tab === 'inicio' || ui.tab === 'mes' || ui.tab === 'hormiga');
     const n = avisosActuales().length;
     $('#badge').textContent = n;
     $('#badge').hidden = !n;
@@ -1187,7 +1184,7 @@
       return arco;
     }).join('');
 
-    const botones = Object.entries(RUBROS).map(([k, r], i) => `<button type="button" class="rubro r${i} ${porRubro[k] ? '' : 'vacio'}" data-action="nuevo-hormiga" data-rubro="${k}" style="--c:${r[1]}">
+    const botones = Object.entries(RUBROS).map(([k, r], i) => `<button type="button" class="rubro r${i} ${porRubro[k] ? '' : 'vacio'}" data-action="detalle" data-rubro="${k}" style="--c:${r[1]}">
       <span class="rn">${r[0]}</span><span class="rc">${icoRubro(k)}</span><span class="rm">${corto(porRubro[k] || 0)}</span></button>`).join('');
 
     // Barras por día: lo que efectivamente salió.
@@ -1201,7 +1198,7 @@
     const hoyTot = clave === mesActual() ? totDia[corridos - 1] : 0;
     const semana = gastos.filter((g) => g.fecha && diasHasta(g.fecha) <= 0 && diasHasta(g.fecha) > -7).reduce((a, g) => a + g.monto, 0);
 
-    const lista = Object.entries(porRubro).filter((e) => e[1] > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li style="--c:${RUBROS[k][1]}">
+    const lista = Object.entries(porRubro).filter((e) => e[1] > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li data-action="detalle" data-rubro="${k}" style="--c:${RUBROS[k][1]}">
       <span class="rc">${icoRubro(k)}</span><div><div class="top"><span>${RUBROS[k][0]}</span><b>${money(v)}</b></div>
       <div class="linea"><span style="width:${(v / total) * 100}%"></span><em>${Math.round((v / total) * 100)}%</em></div></div></li>`).join('');
 
@@ -1220,7 +1217,7 @@
         <div class="dona"><svg viewBox="0 0 42 42" role="img" aria-label="Gastos por rubro"><circle cx="21" cy="21" r="15.9155" stroke="#23262e"/>${arcos}</svg>
           <div class="centro"><span>Gastos</span><b class="rojo">${corto(total)}</b><small class="verde">${corto(ingreso)}</small></div></div>
       </div>
-      <p class="cat-sub" style="text-align:center">Tocá un rubro para anotar un gasto.</p>
+      <p class="cat-sub" style="text-align:center">Tocá un rubro para ver el detalle.</p>
       ${total ? '' : '<div class="card empty-state"><p>Cargá los montos de tus gastos fijos para ver el gráfico.</p><button type="button" class="btn btn-primary" data-action="ir" data-tab="mes">Ir a gastos fijos</button></div>'}
       <section class="card balance"><span>Balance</span><b class="${ingreso - total < 0 ? 'rojo' : 'verde'}">${ingreso ? money(ingreso - total) : 'Falta cargar ingresos'}</b>
         <div class="duo"><div class="g"><span>Gastos</span><b>${corto(total)}</b></div><button type="button" class="i" data-action="nuevo-ingreso"><span>Ingresos +</span><b>${corto(ingreso)}</b></button></div>
@@ -1230,6 +1227,37 @@
         <div class="tri"><div><span>Día (prom.)</span><b>${corto(salio / corridos)}</b></div><div><span>Hoy</span><b>${corto(hoyTot)}</b></div><div><span>Semana</span><b>${corto(semana)}</b></div></div>
         <ul class="ranking">${lista}</ul></section>
       ${porMedio.length ? `<h2 class="section-title">Pagado por medio de pago</h2><section class="card">${porMedio.sort((a, b) => b[1] - a[1]).map((m) => `<div class="stat"><span class="label">${esc(m[0])}</span><span class="value">${money(m[1])}</span></div>`).join('')}</section>` : ''}`;
+  }
+
+  // ---------- Detalle de un rubro ----------
+  function verRubro(k) {
+    const clave = ui.mes;
+    const fijos = pagosDe(clave).filter((p) => (p.rubro || 'otros') === k);
+    const sueltos = hormigaDe(clave).filter((g) => g.rubro === k).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const montoDe = (p) => (p.estado === 'pagado' ? p.montoPagado : p.montoEstimado);
+    const pagado = fijos.filter((p) => p.estado === 'pagado').reduce((t, p) => t + (p.montoPagado || 0), 0) + suma(sueltos);
+    const pendiente = fijos.filter((p) => p.estado !== 'pagado').reduce((t, p) => t + (p.montoEstimado || 0), 0);
+    const fila = (accion, id, nombre, monto, detalle) => `<li><button type="button" class="mini" data-action="${accion}" data-id="${esc(id)}">
+      <span class="det"><span>${esc(nombre)}</span><small>${esc(detalle)}</small></span><b>${monto == null ? 'Sin monto' : money(monto)}</b></button></li>`;
+    const filasFijos = fijos.map((p) => {
+      const venc = fechaVencimiento(p, clave);
+      const detalle = p.estado === 'pagado'
+        ? ['Pagado ' + ddmm(p.fechaPago), nombreMedio(p.medioUsadoId, p.medioUsadoNombre)]
+        : [venc ? 'Pendiente, vence ' + ddmm(venc) : 'Pendiente', nombreMedio(p.medioSugeridoId), p.debito ? 'Débito' : ''];
+      return fila(state.meses[clave] ? 'abrir-pago' : 'cerrar-sheet', p.id, p.nombre, montoDe(p), detalle.filter(Boolean).join(' · '));
+    }).join('');
+    const filasSueltos = sueltos.map((g) => fila('editar-hormiga', g.id, g.nota || RUBROS[k][0], g.monto,
+      [ddmm(g.fecha), nombreMedio(g.medioId, g.medioNombre)].filter(Boolean).join(' · '))).join('');
+
+    abrirSheet(RUBROS[k][0], esc(nombreMes(clave)), `
+      <div class="tri"><div><span>Total</span><b>${corto(pagado + pendiente)}</b></div><div><span>Pagado</span><b class="verde">${corto(pagado)}</b></div><div><span>Pendiente</span><b class="rojo">${corto(pendiente)}</b></div></div>
+      ${filasFijos ? `<h2 class="section-title">Gastos fijos</h2><ul class="ranking">${filasFijos}</ul>` : ''}
+      ${filasSueltos ? `<h2 class="section-title">Gastos hormiga</h2><ul class="ranking">${filasSueltos}</ul>` : ''}
+      ${filasFijos || filasSueltos ? '' : '<p class="empty-state">No hay gastos en este rubro este mes.</p>'}
+      <div class="stack" style="margin-top:12px">
+        <button type="button" class="btn btn-primary btn-block" data-action="nuevo-hormiga" data-rubro="${k}">+ Anotar gasto en ${RUBROS[k][0]}</button>
+        <button type="button" class="btn btn-secondary btn-block" data-action="cerrar-sheet">Cerrar</button>
+      </div>`);
   }
 
   // ---------- Gastos hormiga ----------
@@ -1423,6 +1451,7 @@
   const porId = (lista, id) => state[lista].find((x) => x.id === id);
   const ACCIONES = {
     'ir': (el) => irATab(el.dataset.tab),
+    'detalle': (el) => verRubro(el.dataset.rubro),
     'nuevo-hormiga': (el) => formHormiga(null, el.dataset.rubro),
     'editar-hormiga': (el, id) => formHormiga(porId('hormiga', id)),
     'nuevo-ingreso': () => formIngreso(null),
