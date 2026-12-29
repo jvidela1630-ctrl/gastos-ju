@@ -548,3 +548,19 @@ select { width: 100%; min-height: 52px; padding: 0 12px; border-radius: 12px; bo
 a.text-btn { display: inline-flex; align-items: center; text-decoration: none; }
 .dias { display: flex; flex-wrap: wrap; gap: 8px; }
 .dias label { display: flex; gap: 6px; align-items: center; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+
+/* ---------- Listas para tildar ---------- */
+.check { display: flex; gap: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px 12px 4px; }
+.check.vencido { border-color: var(--danger); }
+.check.hoy { border-color: var(--warn); }
+.check.hecho { background: var(--ok-soft); border-color: transparent; }
+.check.hecho .row-name { text-decoration: line-through; color: var(--muted); }
+.tilde { flex: none; width: 48px; display: flex; justify-content: center; padding-top: 6px; }
+.tilde input { width: 28px; height: 28px; accent-color: var(--ok); }
+.check-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.check-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
+.check-campos { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.check-campos input, .field input#rMonto { width: 100%; min-height: 48px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); padding: 8px 10px 8px 30px; font-size: 16px; font-weight: 700; }
+.check-campos select { min-height: 48px; background: var(--surface-2); padding: 0 6px; font-size: .9rem; }
+.check-dia { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: .9rem; }
+.check-dia input { width: 64px; min-height: 40px; margin-left: 6px; text-align: center; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); font-size: 16px; }

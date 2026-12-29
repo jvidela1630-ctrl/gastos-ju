@@ -210,7 +210,7 @@
       }));
       meses[k] = { pagos };
     });
-    return { version: VERSION_DATOS, conceptos, medios, meses, hormiga, ingresos, promos, topeHormiga: numOrNull(d.topeHormiga) };
+    return { version: VERSION_DATOS, conceptos, medios, meses, hormiga, ingresos, promos, topeHormiga: numOrNull(d.topeHormiga), presetDebitos: d.presetDebitos === true };
   }
 
   function cargar() {
@@ -430,12 +430,12 @@
       else b.removeAttribute('aria-current');
     });
     $('#titulo').textContent = TITULOS[ui.tab];
-    const conMes = ui.tab === 'inicio' || ui.tab === 'mes' || ui.tab === 'hormiga';
+    const conMes = ui.tab === 'inicio' || ui.tab === 'mes' || ui.tab === 'debitos' || ui.tab === 'hormiga';
     $('#monthNav').hidden = !conMes;
     $('#mesLabel').textContent = nombreMes(ui.mes);
     $('#irHoy').hidden = ui.mes === mesActual();
 
-    const vistas = { inicio: vistaInicio, mes: vistaMes, hormiga: vistaHormiga, debitos: vistaDebitos, avisos: vistaAvisos, historial: vistaHistorial, config: vistaConfig };
+    const vistas = { inicio: vistaInicio, mes: () => vistaChecklist(false), hormiga: vistaHormiga, debitos: () => vistaChecklist(true), avisos: vistaAvisos, historial: vistaHistorial, config: vistaConfig };
     main.innerHTML = vistas[ui.tab]();
     pintarCabecera();
   }
@@ -448,134 +448,178 @@
     window.scrollTo(0, 0);
   }
 
-  // ---------- Mes actual ----------
-  function vistaMes() {
+  // ---------- Listas para tildar (Fijos y Débitos) ----------
+  const PRESET_DEBITOS = [
+    ['Internet', 30000, 'servicios', /internet/i],
+    ['Seguro de camioneta', 90000, 'transporte', /seguro/i],
+    ['CIMA obra social', 50000, 'salud', /cima/i],
+    ['Spotify', 6000, 'suscripciones', /spotify/i],
+    ['Mely', 6000, 'otros', /mely/i],
+    ['Impuestos digitales', 3000, 'servicios', /impuestos? digital/i]
+  ];
+
+  // Se ejecuta una sola vez: después, todo lo que se edite o borre queda como está.
+  function cargarDebitos() {
+    if (state.presetDebitos) return;
+    try {
+      const previo = localStorage.getItem(STORAGE_KEY);
+      if (previo) localStorage.setItem(STORAGE_KEY + '.antes_v4', previo);
+    } catch (e) { /* sin espacio */ }
+    PRESET_DEBITOS.forEach(([nombre, monto, rubro, patron]) => {
+      const c = state.conceptos.find((x) => patron.test(x.nombre));
+      if (c) {
+        Object.assign(c, { debito: true, activo: true });
+        if (c.montoEstimado == null) c.montoEstimado = monto;
+      } else {
+        state.conceptos.push({
+          id: uid(), nombre, categoria: 'consumo', montoEstimado: monto, vencimientoDia: null, medioSugeridoId: null, alias: '',
+          activo: true, orden: state.conceptos.reduce((m, x) => Math.max(m, x.orden), -1) + 1,
+          rubro, debito: true, cuotas: null, cuotaDesde: null
+        });
+      }
+    });
+    state.presetDebitos = true;
+    sincronizarConceptos();
+    guardar();
+  }
+
+  const opcionesMedios = (sel, respaldo) => '<option value="">Elegir medio</option>' +
+    state.medios.map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('') +
+    (sel && !medioPorId(sel) && respaldo ? `<option value="${esc(sel)}" selected>${esc(respaldo)}</option>` : '');
+  const delTipo = (clave, debito) => pagosDe(clave).filter((p) => !!p.debito === debito)
+    .sort((a, b) => (a.vencimientoDia || 99) - (b.vencimientoDia || 99) || a.orden - b.orden);
+
+  function resumenLista(clave, debito) {
+    const lista = delTipo(clave, debito);
+    const hechos = lista.filter((p) => p.estado === 'pagado');
+    const pagado = hechos.reduce((t, p) => t + (p.montoPagado || 0), 0);
+    const porCuenta = {};
+    let falta = 0;
+    lista.filter((p) => p.estado !== 'pagado').forEach((p) => {
+      const n = nombreMedio(p.medioSugeridoId) || 'Sin medio elegido';
+      porCuenta[n] = (porCuenta[n] || 0) + (p.montoEstimado || 0);
+      falta += p.montoEstimado || 0;
+    });
+    return `<div class="progress-head"><strong>${hechos.length} de ${lista.length} pagados</strong><span class="pend">Falta <b>${money(falta)}</b></span></div>
+      <div class="bar"><span style="width:${lista.length ? (hechos.length / lista.length) * 100 : 0}%"></span></div>
+      <p class="cat-sub">Pagado: ${money(pagado)}</p>
+      ${debito && falta ? '<p class="cat-sub">Dejar preparado en:</p>' + Object.entries(porCuenta).map(([n, v]) => `<div class="stat"><span class="label">${esc(n)}</span><span class="value">${money(v)}</span></div>`).join('') : ''}`;
+  }
+
+  function filaCheck(p, clave, debito) {
+    const pagado = p.estado === 'pagado';
+    const c = conceptoPorId(p.conceptoId);
+    const venc = fechaVencimiento(p, clave);
+    const cuota = nroCuota(p, clave);
+    const nota = [
+      pagado ? 'Pagado ' + ddmm(p.fechaPago) : venc ? (estadoDe(p, clave) === 'vencido' ? 'Venció ' : 'Vence ') + ddmm(venc) : '',
+      cuota ? `Cuota ${cuota}/${p.cuotas}` : '', p.categoria === 'reserva' ? 'Reserva' : ''
+    ].filter(Boolean).join(' · ');
+    const medio = pagado ? p.medioUsadoId : p.medioSugeridoId;
+    const monto = pagado ? p.montoPagado : p.montoEstimado;
+    return `<li class="check ${pagado ? 'hecho' : estadoDe(p, clave)}">
+      <label class="tilde"><input type="checkbox" data-campo="pagado" data-id="${esc(p.id)}" ${pagado ? 'checked' : ''} aria-label="${esc(p.nombre)} pagado"></label>
+      <div class="check-body">
+        <div class="check-top"><span class="row-name">${esc(p.nombre)}</span><button type="button" class="text-btn" data-action="${c ? 'editar-concepto' : 'abrir-pago'}" data-id="${esc(c ? c.id : p.id)}">Editar</button></div>
+        <div class="check-campos">
+          <label class="input-money"><span>$</span><input type="text" inputmode="decimal" data-campo="monto" data-id="${esc(p.id)}" value="${esc(montoParaInput(monto))}" placeholder="Monto" aria-label="Monto de ${esc(p.nombre)}"></label>
+          <select data-campo="medio" data-id="${esc(p.id)}" aria-label="Medio de pago de ${esc(p.nombre)}">${opcionesMedios(medio, p.medioUsadoNombre)}</select>
+        </div>
+        ${debito ? `<div class="check-dia"><label>Se debita el día <input type="number" inputmode="numeric" min="1" max="31" data-campo="dia" data-id="${esc(p.id)}" value="${p.vencimientoDia || ''}" aria-label="Día de débito de ${esc(p.nombre)}"></label>
+          ${c && c.vencimientoDia ? `<a class="text-btn" href="${esc(linkCalendario(c))}" target="_blank" rel="noopener">Recordarme</a>` : ''}</div>` : ''}
+        ${nota ? `<div class="row-meta">${esc(nota)}</div>` : ''}
+        ${p.alias ? `<div class="check-top"><span class="alias-text">${esc(p.alias)}</span><button type="button" class="copy-btn" data-action="copiar" data-texto="${esc(p.alias)}">Copiar</button></div>` : ''}
+      </div></li>`;
+  }
+
+  function vistaChecklist(debito) {
     const clave = ui.mes;
     if (!asegurarMes(clave)) {
-      return `<div class="card empty-state">
-        <p>No hay pagos cargados para ${esc(nombreMes(clave))}.</p>
-        <button type="button" class="btn btn-primary" data-action="generar-mes">Generar pagos de este mes</button>
-      </div>`;
+      return `<div class="card empty-state"><p>No hay pagos cargados para ${esc(nombreMes(clave))}.</p>
+        <button type="button" class="btn btn-primary" data-action="generar-mes">Generar pagos de este mes</button></div>`;
     }
-    const pagos = ordenarPagos(state.meses[clave].pagos, clave);
-    if (!pagos.length) {
-      return `<div class="card empty-state">
-        <p>No hay conceptos activos para este mes.</p>
-        <button type="button" class="btn btn-primary" data-action="ir-config">Ir a Configuración</button>
-      </div>`;
-    }
-    const t = totales(clave);
-    const pct = t.cantidad ? Math.round((t.pagados / t.cantidad) * 100) : 0;
-    const pendientes = pagos.filter((p) => p.estado !== 'pagado');
-    const pagados = pagos.filter((p) => p.estado === 'pagado');
-
-    let html = `<section class="card" aria-label="Progreso del mes">
-      <div class="progress-head">
-        <strong>${t.pagados} de ${t.cantidad} pagados</strong>
-        <span class="pend">Pendiente <b>${money(t.pendiente)}</b></span>
-      </div>
-      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="${t.cantidad}" aria-valuenow="${t.pagados}" aria-label="Pagos hechos"><span style="width:${pct}%"></span></div>
-    </section>`;
-
-    if (pendientes.length) {
-      html += `<h2 class="section-title">Pendientes (${pendientes.length})</h2><ul class="list">${pendientes.map((p) => filaPago(p, clave)).join('')}</ul>`;
-    } else {
-      html += `<div class="card empty-state" style="margin-top:16px"><p style="margin:0">¡Todo pagado este mes! 🎉</p></div>`;
-    }
-    if (pagados.length) {
-      html += `<h2 class="section-title">Pagados (${pagados.length})</h2><ul class="list">${pagados.map((p) => filaPago(p, clave)).join('')}</ul>`;
-    }
-    return html;
+    const lista = delTipo(clave, debito);
+    return `<section class="card" id="resumenLista" data-debito="${debito ? 1 : ''}">${resumenLista(clave, debito)}</section>
+      <ul class="list" style="margin-top:12px">${lista.map((p) => filaCheck(p, clave, debito)).join('') || '<li class="card empty-state">Todavía no hay nada en esta lista.</li>'}</ul>
+      ${clave >= mesActual() ? `<h2 class="section-title">Agregar ${debito ? 'un débito' : 'un gasto fijo'}</h2>
+      <form class="card" id="formRapido" autocomplete="off" data-debito="${debito ? 1 : ''}">
+        <div class="field"><label for="rNombre">Nombre</label><input type="text" id="rNombre" maxlength="60" placeholder="${debito ? 'Ej.: Netflix' : 'Ej.: Alquiler'}"></div>
+        <div class="field"><label for="rMonto">Monto</label><div class="input-money"><span>$</span><input type="text" id="rMonto" inputmode="decimal" placeholder="0"></div></div>
+        <div class="field"><label for="rMedio">Medio de pago</label><select id="rMedio">${opcionesMedios('')}</select></div>
+        <button type="submit" class="btn btn-primary btn-block">+ Agregar a la lista</button>
+      </form>` : ''}
+      <button type="button" class="btn btn-secondary btn-block" style="margin-top:12px" data-action="ir" data-tab="config">Editar mis medios de pago</button>`;
   }
 
-  function filaPago(p, clave) {
-    const est = estadoDe(p, clave);
-    const venc = fechaVencimiento(p, clave);
-    const meta = [];
-    let monto;
-
-    if (est === 'pagado') {
-      monto = `<span class="row-amount">${money(p.montoPagado)}</span>`;
-      meta.push(`<span class="badge ok">Pagado ${esc(ddmm(p.fechaPago))}</span>`);
-      const medio = nombreMedio(p.medioUsadoId, p.medioUsadoNombre);
-      if (medio) meta.push(`<span>${esc(medio)}</span>`);
-    } else {
-      monto = p.montoEstimado != null
-        ? `<span class="row-amount">${money(p.montoEstimado)}</span>`
-        : '<span class="row-amount empty">Sin monto</span>';
-      if (est === 'vencido') meta.push(`<span class="badge danger">Venció ${esc(ddmm(venc))}</span>`);
-      else if (est === 'hoy') meta.push('<span class="badge warn">Vence hoy</span>');
-      else if (venc) meta.push(`<span>Vence ${esc(ddmm(venc))}</span>`);
-      else meta.push('<span>Sin vencimiento</span>');
-      const medio = nombreMedio(p.medioSugeridoId);
-      if (medio) meta.push(`<span>· ${esc(medio)}</span>`);
-    }
-    if (p.debito) meta.push('<span class="badge">Débito</span>');
-    const cuota = nroCuota(p, clave);
-    if (cuota) meta.push(`<span class="badge">Cuota ${cuota}/${p.cuotas}</span>`);
-    if (p.categoria === 'reserva') meta.push('<span class="badge reserva">Reserva</span>');
-
-    const icono = est === 'pagado' ? ICON.check : est === 'vencido' ? ICON.alerta : '';
-    const alias = p.alias
-      ? `<div class="row-alias"><span class="alias-text" title="${esc(p.alias)}">${esc(p.alias)}</span>
-           <button type="button" class="copy-btn" data-action="copiar" data-texto="${esc(p.alias)}" aria-label="Copiar alias de ${esc(p.nombre)}">Copiar</button></div>`
-      : '';
-
-    return `<li class="row ${est}">
-      <button type="button" class="row-main" data-action="abrir-pago" data-id="${esc(p.id)}">
-        <span class="status">${icono}</span>
-        <span class="row-body">
-          <span class="row-top"><span class="row-name">${esc(p.nombre)}</span>${monto}</span>
-          <span class="row-meta">${meta.join('')}</span>
-        </span>
-      </button>${alias}
-    </li>`;
-  }
-
-  // ---------- Resumen ----------
-  function vistaResumen() {
+  // Guarda lo que se cambia en la lista. De este mes en adelante también actualiza el concepto.
+  function cambiarEnLista(el) {
     const clave = ui.mes;
-    if (!state.meses[clave] && !asegurarMes(clave)) {
-      return `<div class="card empty-state"><p>No hay datos para ${esc(nombreMes(clave))}.</p></div>`;
+    const p = buscarPago(el.dataset.id);
+    if (!p) return;
+    const c = conceptoPorId(p.conceptoId);
+    const futuro = c && clave >= mesActual();
+    const campo = el.dataset.campo;
+    if (campo === 'pagado') {
+      if (el.checked) {
+        if (p.montoEstimado == null) {
+          el.checked = false;
+          toast('Primero poné el monto');
+          el.closest('li').querySelector('[data-campo="monto"]').focus();
+          return;
+        }
+        const id = p.medioSugeridoId;
+        Object.assign(p, { estado: 'pagado', montoPagado: p.montoEstimado, medioUsadoId: id, medioUsadoNombre: id ? nombreMedio(id) : null, fechaPago: hoyISO() });
+      } else {
+        Object.assign(p, { estado: 'pendiente', montoPagado: null, medioUsadoId: null, medioUsadoNombre: null, fechaPago: null });
+        sincronizarConceptos();
+      }
+      guardar();
+      render();
+      return;
     }
-    const t = totales(clave);
-    const catCard = (k) => {
-      const c = t.cat[k];
-      const pct = c.estimado > 0 ? Math.min(100, Math.round((c.pagado / c.estimado) * 100)) : (c.n && c.np === c.n ? 100 : 0);
-      return `<section class="card">
-        <div class="cat-head"><h3>${CATEGORIAS[k]}</h3><span class="badge ${k === 'reserva' ? 'reserva' : ''}">${c.np} de ${c.n}</span></div>
-        <div class="stat-list">
-          <div class="stat"><span class="label">Pagado</span><span class="value ok">${money(c.pagado)}</span></div>
-          <div class="stat"><span class="label">Pendiente</span><span class="value">${money(c.pendiente)}</span></div>
-          <div class="stat"><span class="label">Estimado</span><span class="value">${money(c.estimado)}</span></div>
-        </div>
-        <div class="bar ${k === 'reserva' ? 'reserva' : ''}" aria-hidden="true"><span style="width:${pct}%"></span></div>
-      </section>`;
-    };
-
-    const medios = Object.entries(t.porMedio).sort((a, b) => b[1] - a[1]);
-    const max = medios.length ? Math.max(...medios.map((m) => m[1])) : 0;
-    const barras = medios.length
-      ? `<div class="medio-bars">${medios.map(([nombre, monto]) => `
-          <div class="medio-bar">
-            <div class="top"><span>${esc(nombre)}</span><b>${money(monto)}</b></div>
-            <div class="bar" aria-hidden="true"><span style="width:${max > 0 ? Math.max(2, Math.round((monto / max) * 100)) : 0}%"></span></div>
-          </div>`).join('')}</div>`
-      : '<p class="cat-sub" style="margin:0">Todavía no hay pagos registrados este mes.</p>';
-
-    return `<h2 class="section-title">Totales del mes</h2>
-      <section class="card"><div class="stat-list">
-        <div class="stat big"><span class="label">Total pagado</span><span class="value ok">${money(t.pagado)}</span></div>
-        <div class="stat"><span class="label">Total pendiente</span><span class="value warn">${money(t.pendiente)}</span></div>
-        <div class="stat"><span class="label">Total estimado</span><span class="value">${money(t.estimado)}</span></div>
-      </div>
-      <p class="cat-sub">${t.pagados} de ${t.cantidad} pagados. El pendiente se calcula con los montos estimados.</p></section>
-      <h2 class="section-title">Por categoría</h2>
-      ${catCard('consumo')}
-      ${catCard('reserva')}
-      <h2 class="section-title">Pagado por medio de pago</h2>
-      <section class="card">${barras}</section>`;
+    if (campo === 'monto') {
+      const n = parseMonto(el.value);
+      if (Number.isNaN(n)) { toast('Ese monto no es válido'); return; }
+      if (p.estado === 'pagado') { if (n === null) return; p.montoPagado = n; }
+      p.montoEstimado = n;
+      if (futuro) c.montoEstimado = n;
+    } else if (campo === 'medio') {
+      const id = el.value || null;
+      if (p.estado === 'pagado') Object.assign(p, { medioUsadoId: id, medioUsadoNombre: id ? nombreMedio(id) : null });
+      p.medioSugeridoId = id;
+      if (futuro) c.medioSugeridoId = id;
+    } else if (campo === 'dia') {
+      p.vencimientoDia = diaOrNull(el.value);
+      if (futuro) c.vencimientoDia = p.vencimientoDia;
+    }
+    if (futuro) sincronizarConceptos();
+    guardar();
+    // Sin redibujar la lista, para no perder el lugar mientras se carga.
+    const res = $('#resumenLista');
+    res.innerHTML = resumenLista(clave, !!res.dataset.debito);
+    pintarCabecera();
   }
+
+  document.addEventListener('change', (e) => { if (e.target.dataset && e.target.dataset.campo) cambiarEnLista(e.target); });
+
+  document.addEventListener('submit', (e) => {
+    if (e.target.id !== 'formRapido') return;
+    e.preventDefault();
+    const debito = !!e.target.dataset.debito;
+    const nombre = $('#rNombre').value.trim();
+    const monto = parseMonto($('#rMonto').value);
+    if (!nombre) { toast('Poné un nombre'); return; }
+    if (Number.isNaN(monto)) { toast('Ese monto no es válido'); return; }
+    state.conceptos.push({
+      id: uid(), nombre, categoria: 'consumo', montoEstimado: monto, vencimientoDia: null, medioSugeridoId: $('#rMedio').value || null, alias: '',
+      activo: true, orden: state.conceptos.reduce((m, x) => Math.max(m, x.orden), -1) + 1,
+      ...extrasConcepto({ nombre, debito })
+    });
+    sincronizarConceptos();
+    guardar();
+    render();
+    toast('Agregado a la lista');
+  });
 
   // ---------- Historial ----------
   function vistaHistorial() {
@@ -1128,6 +1172,7 @@
     });
     if (!ok) return;
     state = nuevo;
+    cargarDebitos();
     if (!guardar()) { toast('No se pudo guardar el respaldo importado'); return; }
     ui.mes = mesActual();
     render();
@@ -1315,35 +1360,6 @@
     if (c.cuotas && nroCuota(c, clave) <= c.cuotas) regla += `;COUNT=${c.cuotas - nroCuota(c, clave) + 1}`;
     const q = new URLSearchParams({ action: 'TEMPLATE', text: `Débito: ${c.nombre}`, dates: `${f(inicio)}/${f(fin)}`, recur: regla, details: 'Dejar la plata preparada (Gastos Ju).' });
     return `https://calendar.google.com/calendar/render?${q}`;
-  }
-
-  function vistaDebitos() {
-    asegurarMes(mesActual());
-    const cercanos = proximos(30).filter((x) => x.p.debito);
-    const porCuenta = {};
-    cercanos.forEach((x) => {
-      const n = nombreMedio(x.p.medioSugeridoId) || 'Sin cuenta elegida';
-      porCuenta[n] = (porCuenta[n] || 0) + (x.p.montoEstimado || 0);
-    });
-    const total = Object.values(porCuenta).reduce((a, b) => a + b, 0);
-    const debitos = conceptosOrdenados().filter((c) => c.debito && activoEn(c, mesActual()));
-    const filas = cercanos.map((x) => `<li class="row ${x.n < 0 ? 'vencido' : x.n <= 3 ? 'hoy' : ''}"><button type="button" class="row-main" data-action="pagar" data-id="${esc(x.p.conceptoId)}" data-mes="${x.clave}">
-      <span class="cuando"><b>${x.fecha.slice(8)}</b><small>${x.fecha.slice(5, 7)}</small></span>
-      <span class="row-body"><span class="row-top"><span class="row-name">${esc(x.p.nombre)}</span><span class="row-amount">${x.p.montoEstimado != null ? money(x.p.montoEstimado) : 'Sin monto'}</span></span>
-      <span class="row-meta">${esc(cuando(x.n))} · ${esc(nombreMedio(x.p.medioSugeridoId) || 'sin cuenta')}</span></span></button></li>`).join('');
-
-    return `<section class="card balance"><span>Dejar preparado (próximos 30 días)</span><b class="grande">${money(total)}</b>
-        ${Object.entries(porCuenta).map(([n, v]) => `<div class="stat"><span class="label">${esc(n)}</span><span class="value">${money(v)}</span></div>`).join('')}
-        ${cercanos.some((x) => x.p.montoEstimado == null) ? '<p class="cat-sub">Hay débitos sin monto: el total está incompleto.</p>' : ''}</section>
-      <h2 class="section-title">Próximos débitos</h2>
-      <ul class="list">${filas || `<li class="card empty-state">${debitos.length ? 'No hay débitos pendientes con fecha en los próximos 30 días.' : 'Todavía no marcaste servicios como débito automático. Elegilos abajo.'}</li>`}</ul>
-      <h2 class="section-title">Mis servicios: tocá para poner fecha, monto y cuenta</h2>
-      <ul class="cfg-list">${conceptosOrdenados().filter((c) => activoEn(c, mesActual()) && c.categoria !== 'reserva').map((c) => `<li class="cfg-row">
-        <button type="button" class="cfg-main" data-action="editar-concepto" data-id="${esc(c.id)}"><span class="cfg-name">${esc(c.nombre)}${c.debito ? ' <span class="badge ok">Débito</span>' : ''}</span>
-        <span class="cfg-meta">${esc([c.vencimientoDia ? `día ${c.vencimientoDia}` : 'sin fecha', c.montoEstimado != null ? money(c.montoEstimado) : 'sin monto', nombreMedio(c.medioSugeridoId)].filter(Boolean).join(' · '))}</span></button>
-        ${c.debito && c.vencimientoDia ? `<a class="text-btn" href="${esc(linkCalendario(c))}" target="_blank" rel="noopener">Recordarme</a>` : ''}</li>`).join('')}</ul>
-      <p class="cat-sub">“Recordarme” lo agrega a Google Calendar todos los meses, así te avisa con la app cerrada.</p>
-      <button type="button" class="btn btn-primary btn-block" style="margin-top:12px" data-action="nuevo-concepto">+ Agregar servicio por débito</button>`;
   }
 
   // ---------- Avisos y promos ----------
@@ -1557,6 +1573,7 @@
   // ============================================================
   if (esPrimeraVez) guardar();
   asegurarMes(mesActual());
+  cargarDebitos();
   $('#storageBanner').hidden = guardadoOk;
   render();
   if (avisoInicial) toast(avisoInicial);
